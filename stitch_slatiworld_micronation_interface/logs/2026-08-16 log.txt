@@ -1,0 +1,607 @@
+============================================================
+  SlatiWorld Development Log — 2026-08-16
+============================================================
+
+1. FluidCanvas v9.2 — Danger Zone (boundary inside the align-guide group)
+   - User request: bring the boundary (v8 page limit) into the alignment
+     guide group, Canva-style "danger area": when a dragged/resized card
+     touches the page boundary, boundary reference lines appear.
+   - Design (confirmed): contact-triggered only (lines appear the moment
+     the card is clamped against the 16px margin, no early warning);
+     red danger lines (theme --color-error #ba1a1a, opacity 0.8 — clearly
+     distinct from the blue primary align lines); when ANY edge touches,
+     ALL FOUR boundary lines light up (user's choice, not touched-edge-only).
+   - Belongs to the align group: gated on the align toggle (align OFF →
+     no danger lines); boundary OFF → no danger zone at all. Nothing is
+     persisted — guides are ephemeral, draft v stays 9.
+   - boundaryTouched(card) (pure): boundaryOn gate; cardLineSet (the
+     rotation-aware bbox) reaches/overlaps any margin line within 0.5px
+     tolerance. Uses ≤/≥ (not ≈) so bboxes that the clamp centers across
+     the margins (oversized cards) also count.
+   - Rendering: 4 pooled divs reusing the existing .align-guide-v/h
+     classes plus a .danger modifier (one CSS line overrides the color):
+     V at x=16 / page.w−16, H at y=16 / page.h−16. updateDangerGuides(show)
+     is boolean-key-cached like the align guide key.
+   - Display-only, no new snapping: the boundary clamp already finalizes
+     the position at the end of both pipelines, so the danger lines just
+     visualize the clamp → no oscillation risk, deterministic.
+   - Hooks: drag mousemove after clampCardToPage; resize mousemove after
+     clamp (same display-only convention as resize align guides).
+     hideAlignGuides() also hides the danger lines and resets the key —
+     the single choke point covers drag mouseup, resize mouseup, Escape,
+     and toggleAlign-off with zero new cleanup sites.
+   - Badge + self-check: FC v9.2 / ready (v9.2).
+
+2. Verification — headless Chrome 3-pass battery: 42/42 PASS
+   - Same proven harness as v9.1: persistent --user-data-dir + 3 separate
+     chrome invocations, localStorage relay (sessionStorage does not
+     survive across processes), results printed in pass 3's <pre id="testlog">.
+   - Covered: right-boundary clamp → all 4 red lines at 16/950/16/page.h−16
+     with computed color rgb(186,26,26); hidden after mouseup; inside-page
+     drag → none; bottom contact → all 4 (any edge → all four, per user);
+     align toggle OFF → none (blue ones too) while the clamp still applies;
+     boundary OFF → card actually leaves the page, none shown, re-enable
+     pulls it back in; resize into the boundary → shown, hidden on mouseup;
+     Escape mid-resize → committed + hidden; rotated card → rotation-aware
+     bbox clamps to exactly page.w−16 and shows; oversized card (60×60
+     spans, centered at creation) → contact on drag; coexist — blue align
+     line at D's right line (196) + 4 red danger lines simultaneously, both
+     hidden after mouseup; clean spot → neither shown; badge FC v9.2;
+     pass-3 round trip (4 cards, exact px position, rotation 45, spans,
+     no danger elements at rest).
+   - All three first-run failures were test-arithmetic errors (col→x is
+     (col−1)×22, not col×22) — production behavior was correct as written.
+
+3. Testing notes (environment facts learned this day)
+   - Page height at 1280x900 is 2200 (not ~946 as previously assumed) —
+     all vertical expectations derived from window.pageSize() held up.
+   - Direct element dispatch (card.dispatchEvent mousedown → document
+     mousemove/mouseup) bypasses hit-testing entirely: oversized cards
+     covering the whole canvas do not steal synthetic drags.
+
+4. Known Issues / Pending
+   - Real-browser verification pending (headless cannot simulate IME or
+     real pointer feel): danger-line feel while dragging into the boundary;
+     red/blue coexistence visually; Chinese IME typing inside content
+     cards (unchanged from v9.1 list).
+   - Locked (aspect-fitted) cards dragging into the boundary reuse the
+     same clamp + danger path — verified only indirectly via the shared
+     pipeline; worth one manual check on device.
+
+============================================================
+  Files Modified
+============================================================
+  docs/pages/fluidcanvas-editor.html
+
+============================================================
+  Key Code Locations
+============================================================
+  danger CSS (.danger color override)      — line 188
+  drag mousemove danger hook               — line 1507
+  resize mousemove danger hook             — line 1878
+  hideAlignGuides → updateDangerGuides(false) — line 2007
+  boundaryTouched (pure contact test)      — line 2022
+  ensureDangerGuides (4 pooled divs)       — line 2033
+  updateDangerGuides (key-cached show)     — line 2050
+  test hooks boundaryTouched/updateDangerGuides — line 2069-2070
+  console ready (v9.2)                     — line 2955
+  badge FC v9.2                            — line 2965
+
+5. FluidCanvas v9.3 — Rotation for ALL cards (rotate grip + fixed right-click entry)
+   - User request: "add rotation to all cards, including cards added later".
+     Confirmed design (AskUserQuestion): Canva-style rotate grip above the
+     selected card as the primary entry + fix the right-click slider popover
+     (kept for exact angles).
+   - Root cause: rotation existed end-to-end (rotateCard, context-menu item,
+     slider popover, save/load all already carried the rotate field), but the
+     right-click entry called getRotatePopover() which was never defined →
+     ReferenceError → entry unreachable. Same bug class as the v9.1 flag
+     modal (feature exists, entry dead). Fixed with one line next to
+     getRadiusPopover.
+   - Rotate grip: 16px circle (--color-primary-fixed, grab/grabbing cursor)
+     + 2px stem connecting to the card bbox top; pooled elements appended to
+     gridCanvas (same coordinate system as the resize handles).
+     refreshRotateGrip(): cx=x+w/2, cy=y+h/2, rotation-aware half-height
+     hh=(|w·sinθ|+|h·cosθ|)/2, grip center at (cx, cy−hh−28); top clamp
+     gripY = max(8, cy−hh−28) and the stem hides when the grip bottom falls
+     below the bbox top (grip never sticks out of the canvas on cards pinned
+     to the top boundary). Single mount point INSIDE refreshResizeHandles →
+     every existing refresh path (select/deselect/drag/resize/rotate/delete/
+     move) covered with zero new call sites and no card-type branches, so
+     "all cards including future ones" holds automatically.
+   - Drag pipeline: beginRotate converts canvas coords to client coords and
+     records a0 + startRot; onRotateMove computes rot = startRot + (atan2−a0)
+     with a while-loop folding the delta into ±180 (no seam tumble),
+     Shift = 15° snap (Canva standard), writes dataset.rotate + transform,
+     then clampCardToPage (rotation changes the bbox → card stays in page)
+     and updateDangerGuides (v9.2 integration: rotating into the boundary
+     lights the 4 red lines), highlightCardCoverage + refreshResizeHandles.
+     mouseup and Escape share commitRotate: normalize to (−180,180],
+     moveCardPx (clamp + dataset.x/y), onContentChange. Escape COMMITS
+     (same single rule as resize). No justDragged flag (grip is not a card
+     child, click never bubbles to the card).
+   - Badge + self-check: FC v9.3 / ready (v9.3). Draft v stays 9 (rotate
+     was already persisted).
+
+6. Verification — headless Chrome 3-pass battery: 64/64 PASS
+   - R1 popover fix (was ReferenceError before); R2 grip/stem geometry with
+     top clamp (grip 101,0, stem 16/6 on A at y=22) + unclamped case on F
+     (145,30; stem 46/20); R3 drag-rotate 45 exact; R4 Shift snap
+     (45+37→82→75); R5 seam normalization (rotateCard 170 → drag +20 → live
+     190 → commit −170); R5b cross-seam reverse (−200° from −170 → −9);
+     R6 rotate into right boundary → clamped to 755.5 + 4 danger lines,
+     hidden on mouseup; R7 Escape mid-rotate commits; R8 all four card types
+     (flag/content/text/locked-asset) grip + rotate; locked card keeps
+     320×200 fit, 4 corner handles and fitW/fitH through rotation;
+     R9 regressions (drag clamp + danger, align snap + blue guide, rotated
+     and unrotated resize with commit timing); R10 badge + 7-card round trip
+     with exact px position, rotate values, aspectLock and text restore.
+   - All 3 remaining failures were TEST-HARNESS artifacts, not production
+     bugs: Chrome coerces MouseEvent clientX/clientY to WebIDL long
+     (truncation to integers) — synthetic doubles arrive truncated, shifting
+     atan2 results by ~1°. Real mice only produce integer pixels, so
+     production behavior on device is unaffected. The battery now dispatches
+     and asserts from the same truncated integer coords.
+   - Also learned: the rotation clamp legitimately MOVES the card — A at
+     (22,22) rotated 45° sticks out above the 16px margin, and
+     clampCardToPage pushes it to (36.48, 58.48). Position expectations must
+     derive from the clamped position, not the pre-rotation one.
+
+7. Known Issues / Pending
+   - Real-machine verification pending (headless cannot simulate IME or real
+     pointer feel): grip drag feel + Shift snap cadence; right-click slider
+     popover; grip hidden on top-pinned cards; rotate-into-boundary danger
+     lines; Escape commit feel; locked-card rotation stability.
+   - Chinese IME typing inside content cards (unchanged long-term item).
+
+8. FluidCanvas v9.4 — Boundary removed: cards may exceed the page (v9.2/v9.3 follow-up)
+   - User request: "remove the danger zone (boundary) — just make it like
+     alignment, cards can exceed." Confirmed design (AskUserQuestion):
+     boundary lines become BLUE REFERENCE GUIDES — when a card touches or
+     crosses the page edge, the 4 boundary lines light up in the same blue
+     as the align guides (Canva page-edge style), pure visual reference,
+     never blocking; the boundary toggle is REMOVED and the reference
+     lines' display follows the align toggle (align OFF → lines off too).
+   - Deleted: clampCardToPage(), toggleBoundary(), the boundaryOn variable,
+     and the toolbar 「边界」 button. All 7 clamp call sites removed —
+     drag/resize/rotate mousemove, moveCardPx, positionCardSilent,
+     rotateCard, applyTemplate. Cards can now rest anywhere, including
+     fully outside the page, via every gesture and programmatic path.
+   - Persistence: saveDraft no longer writes boundaryOn; loadDraft ignores
+     the field in older drafts (pre-v9.4 drafts load unchanged, no crash).
+     Draft v stays 9 — nothing new persisted.
+   - Danger zone → boundary reference: the 4 pooled divs now reuse the
+     .align-guide-v/h classes plus a non-styling .boundary-guide marker
+     class (testability). boundaryTouched(card) is the same pure,
+     rotation-aware ≤/≥ directional test minus the boundaryOn gate —
+     fully-beyond bboxes still count as touching. updateBoundaryGuides(show)
+     is boolean-key-cached like the align guides; call sites gate on
+     alignOn only; hideAlignGuides() calls updateBoundaryGuides(false) so
+     mouseup/Escape/toggle-off all clean up through the single choke point.
+   - Badge + self-check: FC v9.4 / ready (v9.4) — boundary state dropped
+     from the console line.
+
+9. Verification — headless Chrome 3-pass battery: 32/32 PASS (first run)
+   - B1 boundary toggle gone from toolbar and window (align/snap toggles
+     remain); B2 drag +2500px → mid-drag all 4 reference lines lit, card
+     rests far beyond page.w with no clamp, lines hidden after mouseup;
+     B3 lines are the align-guide blue (computed background equals
+     var(--color-primary) probe, differs from --color-error; the two
+     variables are defined by the app shell, not this file — asserted by
+     equality, not a hardcoded value) at 16 / page.w−16 / 16 / page.h−16;
+     B4 in-page drag shows nothing; B5 fully-beyond card still lights the
+     lines (directional test); B6 align OFF → crossing shows nothing while
+     the card still exceeds; B7 resize +900/+300 across the edge → 49×20
+     spans committed unclamped, lines shown mid-resize, hidden after;
+     B8 rotate to 60° while the bbox crosses → rotation free (no clamp),
+     card position untouched, lines shown mid-rotate; B9 silent position
+     to col 60 → stays beyond, rotation preserved; B10 slider rotateCard
+     no longer re-clamps; B11 align-snap regression (G snaps to I's left
+     line at 154, blue guide shown then hidden, no boundary lines);
+     B12 rotate grip regression; B13 settings carry only snapOn/alignOn
+     (no boundaryOn) + legacy injection of boundaryOn:false; B14 badge;
+     B15 round trip — the injected legacy draft loads 3 cards with exact
+     beyond-page px position and rotation, no boundary guides at rest.
+   - All position assertions are in-page/out-of-page inequalities rather
+     than hardcoded snap values (robust to the responsive cell size; step
+     = cs+2 = 22 at 1280x900 confirmed by the B7 trace).
+   - Runner lesson: the battery source itself mentions <pre id="testlog">
+     in a comment, so the regex parsed 233 phantom "checks" from the dump
+     before lastIndexOf fixed it — count only the real pre element.
+
+10. Known Issues / Pending
+   - Real-machine verification pending (headless cannot simulate IME or
+     real pointer feel): drag beyond the page edge feels free (no snap-back
+     at the border); the 4 blue boundary lines light while a card crosses
+     and go out on release; align toggle OFF turns the boundary lines off
+     too; resize/rotate keep the same reference behavior; cards saved
+     outside the page restore outside after refresh; pre-v9.4 drafts
+     (boundaryOn in settings) still load.
+   - Chinese IME typing inside content cards (unchanged long-term item).
+
+11. FluidCanvas v9.5 — Caption Position (名称位置) + 竖排 (vertical writing)
+   - User request: flag-card names sit in the middle of the image; add a
+     right-click option to choose the name position — 9 inside the image
+     (center/left/right/top/bottom/4 corners), 4 outside (above/below/
+     left/right) — plus a vertical-writing toggle for vertical text.
+     Confirmed design (AskUserQuestion): scope = flag cards + asset cards
+     (both carry the .card-label input; content/text cards hide the menu
+     item); vertical = traditional vertical-rl with UPRIGHT characters
+     (writing-mode: vertical-rl; text-orientation: upright), not a 90° spin.
+   - Pure CSS attribute selectors drive rendering: card dataset.captionPos
+     (absent = centered flex default, zero migration) + captionVertical==='1'
+     are the single source of truth; applyCaptionLayout(card) only re-derives
+     the label's inline size. Outside positions flip the card to
+     overflow:visible — safe because .card-img-bg (inset:0 +
+     border-radius:inherit) and .card-stripes (inset:0 + overflow:hidden)
+     both self-clip, so only the label can escape.
+   - New CSS rules sit AFTER the .has-bg-img/.has-stripes pill block (equal
+     specificity 0,3,0 — the absolute position wins by source order).
+   - Vertical sizing: autoSizeLabel's vertical branch measures the sizer
+     span in vertical writing mode and sets input.style.height (min 40px,
+     cap 90% of card height), clearing width; the horizontal branch clears
+     height and restores the original width formula — switching back and
+     forth is clean in both directions.
+   - Persistence (draft v stays 9, additive fields): getCardFingerprint now
+     hashes both datasets (without this autoSave would never persist
+     caption-only changes); saveDraft writes captionPos/captionVertical;
+     applyCardStyleFromDraft restores both + re-layouts; loadDraft (after
+     the final x/y restore) and fitCardToImage (after the image-driven
+     resize) re-cap the vertical label height to the final card size.
+   - UI: context menu item 名称位置 (id captionPosMenuItem) gated on the
+     card having a .card-label; picker = 5×5 grid of 13 position buttons
+     (grid-area placed) + 竖排 toggle, fixed-positioned next to the card
+     with viewport clamping and a right-edge flip; hideContextMenu closes
+     the picker so Escape/outside-click cleanup routes through the single
+     choke point.
+   - Badge + self-check: FC v9.5 / ready (v9.5).
+
+12. Verification — headless Chrome 3-pass battery: 37/37 PASS
+   - C1 menu gating (flag/asset show the item, content hides it);
+     C2 picker opens with 13 buttons + toggle, center highlighted, fully
+     in viewport; C3 right-edge flip; C4 center click closes + restores
+     the flex default; C5/C6 Escape and outside click close it;
+     C7/C8 all 8 inside positions (dataset + computed absolute + hidden
+     overflow, label bbox center = card rect + 6px inset + half label ±4px);
+     C9 the 4 outside positions (overflow visible, label fully outside on
+     the right side, axis-centered); C20 the stripes pill (rgba(0,0,0,0.35)
+     + white) still applies outside; C21 fresh cards default to the
+     pre-v9.5 flex layout; C22 'center' deletes the dataset; C23 vertical
+     toggle (vertical-rl + upright, taller than wide, width cleared);
+     C24 vertical height grows with text (旗 → 联合国教科文组织, +30px);
+     C25 toggle-off restores horizontal; C26 combined above+vertical;
+     C27 rotated card — top-left label center = card center + R(30°)·(local
+     offset) ±5px; C28 label tracks a pure move exactly; C29 label tracks
+     a 90° rotation; C30 drag regression — grid snap then align snap (A's
+     bottom line lands on C's top line, winning per axis), caption state
+     survives; C31 resize regression (49×20 committed, top-left caption
+     survives); C32 rotate grip regression; C33 fingerprint trips on
+     caption changes and restores exactly; C34 saved fields (A carries
+     both, B only the position, C neither, draft v 9); C35 badge; C36-C37
+     round trip — 4 cards (incl. an injected legacy card without caption
+     fields) restore exact px positions, rotation, caption + vertical, and
+     the legacy card falls back to the centered default; C38-C40 badge +
+     no popovers/menu at rest.
+   - All 5 first-run failures were TEST-HARNESS modeling errors, not
+     production bugs: (1) rotateCard's signature is rotateCard(deg) — the
+     battery passed the card element as the angle, so the transform was
+     invalid CSS and the card never rotated; (2) the label's 0.15s
+     background transition is sampled at its t≈0 frame under virtual time
+     (transparent) — the check now forces transition:none and re-triggers
+     the class; (3) the align snap legitimately wins over the grid snap
+     (A's bottom line 196 vs C's top line 198, 2px < 6px threshold → y=68)
+     — the assertion now reads the semantic invariant A.bottom ≈ C.top
+     instead of a hardcoded 66; (4) asset cards place the icon ABOVE the
+     label in a column flex, so a fresh label was never at the card's
+     vertical center — the default-state check asserts inside + horizontal
+     centering + not absolute instead.
+
+13. Known Issues / Pending
+   - Real-machine verification pending (headless cannot simulate IME or
+     real pointer feel): right-click 名称位置 menu item on flag/asset cards
+     (hidden on content/text); the 13-position picker feel + right-edge
+     flip; outside captions fully visible beyond the card; 竖排 toggle —
+     upright characters, label grows vertically with longer text, toggles
+     back; vertical + outside + rotation combinations; caption state
+     survives drag/resize/rotate; save/refresh round trip incl. legacy
+     drafts loading with centered names.
+   - Chinese IME typing in the name input and inside content cards
+     (unchanged long-term item).
+
+════════════════════════════════════════════════════════════════
+14. FluidCanvas v10.0 — Caption Background (名称背景) + picker stays open
+════════════════════════════════════════════════════════════════
+   Request: (1) clicking a caption position must NOT auto-close the
+   picker; (2) add a 名称背景 option with two sub-options — 选择名称背景
+   (palette + opacity + shadow range/opacity/size sliders) and
+   自定义名称背景 (user-uploaded image); (3) subscriber-only 背景边缘
+   edge styles (破旧的纸 / 藏宝图 / 科技). Confirmed via questions:
+   background panel = 「位置 | 背景」 tabs inside the existing picker;
+   subscription = localStorage flag slati_subscription ∈ {premium, ultra}
+   with a lock hint (no subscription system exists in the app — UI-only
+   gate, the renderer never checks it so drafts stay deterministic);
+   custom image = stretch fill (background-size 100% 100%).
+   - State: 7 additive dataset fields per card — captionBgColor (hex) XOR
+     captionBgImg (dataURL), captionBgOpacity 0-100 (color mode only),
+     captionShadowBlur 0-30 / captionShadowSpread -10..20 /
+     captionShadowOpacity 0-100, captionEdge ∈ paper|treasure|tech.
+     Absent = the existing pill default (untouched).
+   - applyCaptionBg(card) is the single renderer: inline longhands only
+     (no background shorthand, no width/height/position/z-index); image
+     mode forces backgroundColor:transparent (else the pill rgba shows
+     through transparent PNGs); layers = edge tint → image → none;
+     box-shadow comma-layers [user shadow,] [edge glow]; luminance-based
+     text color in color mode (<0.6 → white else #1a1a2e). The label is
+     an <input> (no pseudo-elements) so edge themes are inline borders/
+     gradients/shadows via an EDGE_STYLES table, borders always 1px
+     (the vertical autoSizeLabel height slack is sized for 2px).
+   - .card-label:focus moved to outline (inline styles would kill the
+     border/background focus feedback otherwise).
+   - Picker: 300px fixed width, flip threshold x+312 → left-322, y clamp
+     budget 430, bg panel max-height 358 with internal scroll; always
+     lands on the 位置 tab when opened; refreshCaptionPopoverState
+     fully hydrates everything (position highlight, vertical toggle,
+     swatch ring, wheel, 4 sliders, remove button, edge buttons rebuilt
+     with lock state, upgrade link) — position/vertical clicks call it
+     instead of hideContextMenu, so the picker stays open.
+   - Persistence: draft v stays 9 (additive); fingerprint pushes the
+     image as a length+tail digest (not the MB dataURL); >1.5MB upload
+     guard; saveDraft catch gains a QuotaExceededError branch (dedicated
+     toast + lastSavedContent sync to stop the 3s retry storm).
+   - Subscriber gate: isSubscriberUser() reads slati_subscription;
+     locked buttons show a lock + 订阅 chip, clicking toasts
+     「背景边缘为订阅用户专属功能」; non-subscribers see a
+     「订阅后解锁背景边缘 →」 premium.html link.
+   - Version: console ready (v10.0), badge FC v10.0, header doc bullet,
+     13 new window exports (+ window.autoSave added for the battery).
+
+15. v10.0 Verification — 72/72 headless green (3 passes), zero prod bugs
+   - Pass 1 seeds (A flag+stripes, B asset, C content, D plain asset,
+     draft v 9); Pass 2 interactive: picker stays open through position/
+     vertical/center clicks with highlight transfer; tab switching; red
+     bg + luminance white text; preset swatch + wheel sync; opacity 50;
+     white bg → dark text; image mode (url bg + transparent + 100% 100%
+     + disabled opacity slider + remove button); oversize-upload toast
+     guard; opacity setter blocked in image mode; shadow 8/3/40 composed
+     and zeroed; edge buttons 3 locked without subscription + blocked
+     click toast; premium unlock (0 locked, link hidden); paper edge
+     (dashed border, irregular radius, ink text); shadow + glow both
+     compose; edge tint + color layering; 无 restores solid border +
+     contrast text; full control hydration on reopen; reset clears all 7
+     fields and restores the pill; content card cannot open the picker;
+     Escape still closes; right-edge flip; y clamp; card-background
+     change does not flip caption text; QuotaExceeded → dedicated toast +
+     autoSave does not retry; fingerprint image digest changes once and
+     stays stable; tech edge tints over an image; draft carries exactly
+     the right fields per card, v 9. Pass 3 round-trip: all fields
+     restore exactly (colors, shadow, edge border/class, image url +
+     stretch), legacy-shape card stays default, badge FC v10.0, no stray
+     popover.
+   - All 10 first-run failures were battery modeling, zero production
+     bugs: Chrome collapses alpha=1 to rgb() serialization; custom colors
+     are not in the 8-swatch preset list (wheel syncs, no swatch ring);
+     getAllCards/autoSave were not exported (DOM query fallback + 1-line
+     production export); the 无 edge button correctly shows active when
+     no edge is set; applyCaptionBg's canonical default writes
+     backgroundImage/boxShadow 'none' not ''; opacity 50 persists across
+     color changes (alpha 0.5 expected).
+
+16. Known Issues / Pending (v10.0)
+   - Real-machine verification: Ctrl+F5 badge FC v10.0; picker stays
+     open while trying positions; bg tab palette/wheel/opacity/shadow
+     sliders feel; upload (FileReader path cannot be exercised headless
+     — only the size guard is tested) + stretch fill + remove;
+     subscription unlock via localStorage.setItem('slati_subscription',
+     'premium') → edge themes (纸/藏宝图/科技) + 无 restore; save/reload
+     round trip; legacy drafts load with default names.
+   - Chinese IME typing (unchanged long-term item).
+   - Out of scope (documented): templates do not capture caption
+     background fields; caption shadows clip at the card edge (overflow
+     hidden) except outside positions — accepted design behavior.
+
+17. FluidCanvas v10.1 — Card Background (卡片背景) + Outer Plate (外背景) + test-phase subscription unlock
+
+   User request (verbatim): the MAIN card should get the same
+   background feature set as the caption background, PLUS a new 外背景
+   (an outer plate extending outside the card bounds), and since this
+   is a testing phase, subscription-gated items should be unlocked.
+   Confirmed via questions: outer plate = color + theme + extent slider
+   (4-40 px, NO outer image upload); entry = new right-click menu item
+   「卡片背景」 opening an independent picker with 「背景 | 外背景」
+   tabs; unlock = global test switch (SUBSCRIPTION_TEST_MODE = true
+   hardcoded; flipping it false re-gates everything).
+
+   Design (single file docs/pages/fluidcanvas-editor.html):
+   - 10 incremental dataset fields (draft v stays 9): inner 6
+     cardBgColor/cardBgOpacity/cardShadowBlur/Spread/Opacity/cardEdge,
+     outer 4 outerBgColor/outerBgOpacity/outerBgExtent (4-40, default
+     12)/outerEdge.
+   - Card shadow renders into inline CSS var --card-shadow (NEVER
+     inline box-shadow, which would kill the selected ring); the ring
+     is an appended layer on the base rule — both compose. An empty var
+     must removeProperty (an empty var would eat the default shadow).
+   - Outer plate = .grid-card::before at z-index:-1 inside the card's
+     own stacking context (position+z-index:1, transform on rotate):
+     painted above the canvas background and below ALL cards, never
+     covering anything; follows rotation. Requires a per-card
+     overflow:visible flip (.has-outer-bg), same pattern as v9.5
+     caption-outside. Plate radius = computed card radius + extent,
+     recomputed from updateCardBorderRadius.
+   - Edge themes are real classes on cards (.card-edge-* carry
+     border+radius; tint via inline backgroundImage under .card-img-bg;
+     glow layers into --card-shadow). setCardEdge and draft restore
+     clear inline border longhands (saveDraft always re-writes them and
+     would defeat the classes). Outer edges layer via
+     --outer-border/tint/glow vars coexisting with the color.
+   - Legacy-draft protection: the renderer only WRITES
+     style.background when cardBgColor exists (write-only); the
+     stripes/image exclusivity blocks are dataset-guarded so legacy
+     inline colors survive; applyCardStyleFromDraft runs the new
+     renderers only when at least one new field is present.
+   - Content/text cards isolated: no .card-label → plain inline write,
+     no dataset (coexists with bgAlpha). Old modal
+     applyCardBackgroundColor/clearCardBackground delegate to the new
+     single writer/reset.
+   - Subscript test unlock: isSubscriberUser returns true in test
+     mode; renderers never check subscription (static assert);
+     window.setSubscriptionTestMode(v) test hook (the main script is an
+     IIFE — a value copy on window could not flip the closure var).
+   - Label contrast: dark card color → white label text, light →
+     #1a1a2e, only when the caption system is not in charge.
+   - Popover #cardBgPopover (300 px) reuses the v10.0 caption generic
+     CSS classes; setters keep the picker open (refresh only); context
+     menu height 240 → 260.
+
+18. v10.1 Verification — 209/209 headless green (3 passes), zero prod bugs
+
+   Pass 1 (31 checks): badge FC v10.1 + console ready (v10.1); test
+   switch OFF → isSubscriberUser false, all three edge button sets
+   locked with 订阅 chip + upgrade links, gated setters refuse with
+   toast and no dataset; unlock rebuilds (0 locked); draft v === 9.
+   Pass 2 (143 checks): full feature matrix — deep color + white
+   label, wheel + swatch sync, opacity, shadow sliders verbatim into
+   --card-shadow, selection ring composes (multi-layer computed
+   boxShadow), edge tech class + tint + glow + cleared longhands, edge
+   removal, color↔image↔stripes exclusivity in both directions,
+   resetCardBg full clear, legacy inline background survives shadow and
+   stripes setters, old-modal delegation (single writer), content card
+   isolation + bgAlpha regression, outer plate (vars, ::before
+   computed, overflow flip, extent, radius hook, plate click selects,
+   rotation keeps the plate, edge layering, reset), Escape/outside
+   click close behavior, tab switch, swatch hydration, slider disabled
+   states, 1.5 MB upload guard toast + success path + remove,
+   .dragging shadow replacement, v10.0 caption regressions, C1
+   spot-checks, fingerprint trips, deterministic final state.
+   Pass 3 (33 checks): reload round-trip (10 fields exact, classes,
+   vars, plate, edge-owned radius, no phantom ring, B default, content
+   bgAlpha + text), draft JSON exact, legacy hand-crafted draft (v:7
+   shape) restores verbatim without renderer interference.
+   Static: renderer sources contain no isSubscriberUser call.
+
+   All 4 rounds of failures (28 → 7 → 2 → 0) were battery modeling,
+   zero production bugs:
+   - IIFE closure: window.SUBSCRIPTION_TEST_MODE value copy cannot flip
+     the closure var — added window.setSubscriptionTestMode hook.
+   - Chrome inline-style serialization (probed empirically on a
+     throwaway debug page before writing asserts): inline colors read
+     back as rgb() form; alpha=1 collapses; writing
+     backgroundImage:'none' makes the background shorthand read back
+     'none rgba(10, 20, 30, 0.5)' (color survives — legacy protection
+     confirmed, asserts use contains-color); computed boxShadow layer
+     order is Chrome-serialized (loose regexes); transform must be read
+     inline, not the computed matrix.
+   - Only one card can be selected at a time (selectCard deselects the
+     rest) — control comparisons must Escape-deselect both first.
+   - .card-label has transition: background 0.15s — a synchronous
+     computed read hits the transition start (transparent);
+     noTransitions() must disable label transitions too.
+   - Escape deselects — re-select after Escape/outside-click tests.
+
+19. Known Issues / Pending (v10.1)
+   - Real-machine verification (see delivery report checklist):
+     Ctrl+F5 badge FC v10.1; right-click 卡片背景 on flag/asset cards
+     (absent on content/text); inner background palette/wheel/opacity +
+     shadow sliders + ring coexistence; image upload (FileReader path
+     cannot run headless — only the size guard is tested) + remove;
+     outer plate color/opacity/extent live feel + plate follows
+     rotation + plate click selects; edge themes in all three panels;
+     save/reload round trip; legacy drafts load intact.
+   - Chinese IME typing (unchanged long-term item).
+   - Documented design costs: choosing an edge theme resets custom
+     border/radius from the old modals (inline longhands must be
+     cleared or the class styles never show); templates do not capture
+     the new fields; outer plate has no image upload (by user choice).
+   - Subscription items are unlocked for everyone during the testing
+     phase (SUBSCRIPTION_TEST_MODE = true); re-gating = flip one
+     constant to false — the locked-UI path is battery-verified.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+FC v10.2 — 边缘主题质感升级（撕边羊皮纸/藏宝图 + 赛博 HUD）
+2026-08-16  无头电池 151 PASS / 0 FAIL（静态 24 + Pass A 16 + Pass B 77 + Pass C 25 + R 检查）生产代码零 bug
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+需求：羊皮纸/藏宝图（clip-path 不规则撕边 + 深褐烧边内阴影 +
+氧化斑驳渐变 + 泛黄底 + drop-shadow 悬浮投影）与科技 HUD
+（斜切角 + 四角 L 型青色发光包角 + 霓虹 + 微弱网格），纯
+CSS/内联 SVG，另交付可提取为组件的独立演示页。
+
+架构（filter → clip → mask 顺序的修正）：
+- 卡片永不剪（保持矩形承载 drop-shadow 阴影栈、命中区不变）；
+  撕边/切角轮廓在 ::before 剪层（clip-path + 底色 + 配方层，
+  经 --card-clip/--card-layers/--card-overlay/--card-tint-base
+  四变量由 applyCardBg 写入）；::after 覆盖层（烧边/HUD 包角/
+  扫描线）同剪 z:2；图片/条纹子层经变量继承套同一 clip。
+- 外板共存自动解决：主题化 ::before 与外板规则同特异性
+  (0,2,1) 靠源顺序逐属性覆盖，外板 dataset/草稿原样保留，
+  移除主题即恢复；setCardEdge 提示 toast。
+- 选中环 = 四方向零模糊 drop-shadow trace + 主色光晕。
+- 标签：clipSoft 浅齿多边形 + labelLayers 进 backgroundImage。
+- 草稿 v 保持 9、零新持久化字段（dataset 驱动重建）；
+  saveCardAsTemplate 主题卡改读 --card-tint-base。
+
+电池发现并修复的 2 个真实生产 bug（均为 CSS 规范陷阱）：
+1. drop-shadow(0 0 0 2px …) 四长度写法：drop-shadow() 无 spread
+   参数（与 box-shadow 不同）→ Chromium 将含它的整条 filter
+   声明计算为 'none'（探针 CSS.supports=false 实证）→ 选中态
+   光晕全塌。修复 = 四方向零模糊 trace。
+2. ::after 用 background-image: var(--card-overlay) 长整句：
+   tech 包角层带 position/size/repeat 语法（5% 0 / 2px 20px
+   no-repeat）只对 background: 简写合法 → 整层失效。修复 =
+   改用 background: var(--card-overlay, none)。演示页同病两处
+   一并修复。
+
+交付：
+- docs/pages/fluidcanvas-editor.html（唯一生产文件，FC v10.2）
+- docs/pages/edge-themes-demo.html（新演示页：.card-parchment
+  + --dark 修饰符 + .card-tech + --soft 修饰符，自定义属性旋钮，
+  5 种尺寸，原理注释，编辑器映射表）
+
+真机复测清单：
+- 右键 卡片背景 → 边缘：三个按钮切换即时生效；撕边真实感
+  （手作 67 点齿 ≤1.9%）；纸/藏宝图同轮廓异配色
+- 科技：四角 L 型包角精确骑在 5% 切线上（含柔光副本），
+  网格 + 扫描线可见；拖动卡片阴影为剪影（随形状，非矩形）
+- 选中主题卡：2px 描边精确跟随撕边/切角 + 主色光晕
+  （旧矩形环已替换）
+- 主题 + 外板共存：toast「边缘主题暂时覆盖外缘底板…」；
+  移除主题后外板颜色/范围原样恢复
+- 主题 + 颜色：剪层底色取所选颜色+透明度（--card-tint-base）
+- 标签边缘主题：浅齿软多边形，文字不被齿切到；竖排不受影响
+- 图片/条纹卡：全出血子层同剪，图片边缘被烧边压暗、中心干净
+- 保存为模板：主题卡捕获 tint-base 色值；草稿保存/重载
+  全态还原（v:9，无新字段）；旧草稿原样加载
+- 演示页：三族类 + 五种尺寸（含 120×28 药丸）；选中态环
+  跟随剪影；缩放窗口验证 % 几何响应式
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+v10.2 反馈核查（外部评审意见逐条验证）+ 两处硬化
+2026-08-16
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+外部评审提出的问题逐条对着唯一生产文件核实（拆为 7 项）：
+
+1.「代码末尾截断、缺 })() 闭合与 </script>」——不成立。
+   IIFE 完整闭合于 L4402 })(); + L4403 </script>，页面三遍无头
+   电池 151/0（截断的页面不可能零报错跑出任何 PASS）。
+2.「window.publishArticle = publish 变量名写错」——不成立。
+   L1733 绑定的是 window.publishArticle = publishArticle（同名）。
+3.「IIFE 隔离致 HTML 事件失效」——不成立。58 个内联事件函数名
+   与 window 挂载清单逐一比对全部命中（saveDraft/publishArticle/
+   openModal/closeAllModals 等全部显式挂 window）。
+4.「缺失 openModal/closeAllModals/showTemplateLibrary/showToast/
+   createFlagCard/createContentCard/addCardDrag」——不成立。
+   七函数全部存在（L1758/1764/3784/1772/1969/1999/1811）。
+5.「currentCols/currentPreset 未声明」——不成立。L4175-4176 有
+   var 声明，提升覆盖 IIFE 全作用域，严格模式无 ReferenceError
+   （电池零 Uncaught 佐证）。
+6.「.asset-panel-toggle left:266px 魔法数」——成立（维护性）。
+   修复：.canvas-body 上定义 --asset-panel-w:260px 单一旋钮，
+   面板 width 与开关 left:calc(var + 6px) 绑定，改一个值两处联动。
+7.「图片无 onerror」——成立（健壮性）。setCardImage 存在 URL
+   输入路径（L2801），错误 URL/离线/损坏 data URI 会留下破层。
+   修复：imgEl.onerror 移除坏层 + 去掉 has-bg-img（身份守卫防止
+   被替换图的迟到 error 误删新图）。
+
+验证：针对性冒烟 5/5 PASS（徽章、开关 left 266px/面板 260px
+计算值不变、坏图层移除、正常图路径回归），无 Uncaught，临时
+文件已清理。
